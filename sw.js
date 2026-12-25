@@ -14,7 +14,7 @@
    embaixo. É isso que avisa o celular que existe coisa nova.
    ============================================================= */
 
-const CACHE = 'treino-v16';
+const CACHE = 'treino-v17';
 
 const ARQUIVOS = [
   './',
@@ -96,12 +96,23 @@ self.addEventListener('install', evento => {
   );
 });
 
-/* 2. ATIVAR: jogar fora as cópias das versões antigas. */
+/* 2. ATIVAR: jogar fora as cópias das versões antigas. Antes, o app.js de
+   cada uma vai para CACHE_TEXTOS, onde o app novo busca os textos que só
+   existem no aparelho. Se essa cópia falhar, a versão antiga fica. */
+const CACHE_TEXTOS = 'treino-textos';
+
+async function aposentar(nome) {
+  const antigo = await (await caches.open(nome)).match('./app.js');
+  if (antigo) await (await caches.open(CACHE_TEXTOS)).put('./' + nome + '/app.js', antigo);
+  await caches.delete(nome);
+}
+
 self.addEventListener('activate', evento => {
   evento.waitUntil(
     caches.keys()
       .then(nomes => Promise.all(
-        nomes.filter(n => n !== CACHE).map(n => caches.delete(n))
+        nomes.filter(n => n !== CACHE && n !== CACHE_TEXTOS)
+          .map(n => aposentar(n).catch(() => {}))
       ))
       .then(() => self.clients.claim())
   );
@@ -112,7 +123,7 @@ self.addEventListener('activate', evento => {
 self.addEventListener('fetch', evento => {
   if (evento.request.method !== 'GET') return;
   evento.respondWith(
-    caches.match(evento.request).then(guardado => {
+    caches.match(evento.request, { cacheName: CACHE }).then(guardado => {
       if (guardado) return guardado;
       return fetch(evento.request)
         .then(resposta => {
@@ -121,7 +132,7 @@ self.addEventListener('fetch', evento => {
           caches.open(CACHE).then(cache => cache.put(evento.request, copia));
           return resposta;
         })
-        .catch(() => caches.match('./index.html'));   // sem rede e sem cópia
+        .catch(() => caches.match('./index.html', { cacheName: CACHE }));   // sem rede e sem cópia
     })
   );
 });

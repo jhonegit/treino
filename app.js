@@ -54,6 +54,8 @@ const RAIZ_FOTO    = 'treino.foto.';        // uma chave por aparelho
 const CHAVE_COPIA  = 'treino.copiaAntesDaFicha4';
 /* e a de antes dos dois blocos, de 18/09/2026 */
 const CHAVE_COPIA_5 = 'treino.copiaAntesDaFicha5';
+const RAIZ_TEXTOS  = 'treino.textos.';      // textos que só existem no aparelho
+const CACHE_TEXTOS = 'treino-textos';       // ver o activate do sw.js
 
 const VERSAO_DO_FORMATO = 3;   // 3 = formato com perfis
 
@@ -89,6 +91,139 @@ function chavesComPrefixo(prefixo) {
 function bancoValido(b) {
   return !!b && typeof b === 'object' &&
     Array.isArray(b.exercicios) && Array.isArray(b.treinos) && Array.isArray(b.sessoes);
+}
+
+
+/* ---------- textos do aparelho ----------
+   Os textos do bloco "Fase" moram só no aparelho e no backup. Quem já
+   usava o app tem esses textos na versão anterior, que o sw.js deixa em
+   CACHE_TEXTOS. Aqui eles passam para o localStorage. */
+
+const TEXTOS_PADRAO = {
+  titulo: 'Sugestões de aumento',
+  texto: 'A marcação abaixo é opcional: ela só suspende as sugestões automáticas de ' +
+    'aumento e mostra um lembrete. Nada é apagado e o registro continua funcionando.',
+  opcoes: [{ valor: 'normal', rotulo: 'Ligadas' }, { valor: 'pausa', rotulo: 'Em pausa' }],
+  recado: 'As sugestões automáticas de aumento de carga estão suspensas. ' +
+    'Nada foi apagado e o registro continua funcionando.',
+  pergunta: 'Suspender as sugestões automáticas de aumento de carga? Nada é apagado, o ' +
+    'registro continua funcionando e dá para voltar atrás quando quiser.',
+  botao: 'Suspender',
+  faixas: ['Sugestões automáticas de aumento suspensas', 'Sugestões automáticas ligadas'],
+  referencias: []
+};
+
+const REFERENCIAS = [
+  'ACSM, atualização de treinamento resistido de 2026: ' +
+    'acsm.org/resistance-training-guidelines-update-2026/',
+  'OMS, atividade física e comportamento sedentário: ' +
+    'who.int/europe/publications/i/item/9789240014886',
+  'Estudo sobre hipertrofia dos glúteos: pubmed.ncbi.nlm.nih.gov/37877099/'
+];
+
+function textosValidos(t) {
+  const cheio = v => typeof v === 'string' && v.trim() !== '';
+  return !!t && ['titulo', 'texto', 'recado', 'pergunta', 'botao'].every(c => cheio(t[c])) &&
+    Array.isArray(t.opcoes) && t.opcoes.length === 2 &&
+    t.opcoes.every(o => o && cheio(o.valor) && cheio(o.rotulo)) &&
+    Array.isArray(t.faixas) && t.faixas.length === 2 && t.faixas.every(cheio) &&
+    Array.isArray(t.referencias) && t.referencias.every(cheio);
+}
+
+function textosDaTela() {
+  return textosValidos(banco.config.textos) ? banco.config.textos : TEXTOS_PADRAO;
+}
+
+/* Nas fases guardadas por versões anteriores, a inicial tem hífen. */
+function sugestoesSuspensas() {
+  const fase = banco.config.fase;
+  return !!fase && fase !== 'normal' && fase.indexOf('-') < 0;
+}
+
+function porTextosNoBanco(id, b) {
+  if (!b.config) return false;
+  if (textosValidos(b.config.textos)) {
+    if (!localStorage.getItem(RAIZ_TEXTOS + id)) guardarTextos(id, b.config.textos);
+    return false;
+  }
+  const guardados = comoJson(localStorage.getItem(RAIZ_TEXTOS + id));
+  if (!textosValidos(guardados)) return false;
+  b.config.textos = guardados;
+  return true;
+}
+
+/* Devolve true só depois de reler e conferir o que gravou. */
+function guardarTextos(id, textos) {
+  if (!textosValidos(textos)) return false;
+  const escrito = JSON.stringify(textos);
+  try { localStorage.setItem(RAIZ_TEXTOS + id, escrito); } catch (erro) { return false; }
+  if (localStorage.getItem(RAIZ_TEXTOS + id) !== escrito) return false;
+  if (id === perfilId && porTextosNoBanco(id, banco)) {
+    salvarBanco();
+    desenhar();
+  }
+  return true;
+}
+
+function perfisComTextos() {
+  return perfis.lista.map(p => p.id)
+    .filter(id => sementeDoPerfil(id).config.telasDeAcompanhamento);
+}
+
+/* Lê os textos dentro do app.js de uma versão anterior. */
+function textosDaVersaoAnterior(fonte) {
+  fonte = fonte.replace(/\r/g, '');
+  const entre = (texto, inicio, fim) => {
+    const i = texto.indexOf(inicio);
+    const j = i < 0 ? -1 : texto.indexOf(fim, i + inicio.length);
+    return j < 0 ? '' : texto.slice(i + inicio.length, j);
+  };
+  const juntar = trecho => (trecho.match(/'(?:[^'\\]|\\.)*'/g) || [])
+    .map(s => s.slice(1, -1).replace(/\\(.)/g, '$1')).join('');
+  const semCaixa = html => html.replace(/^<div[^>]*>/, '').replace(/<\/div>$/, '');
+
+  const bloco = entre(fonte, '<div class="rotulo">Fase</div>\' +', '<div class="fileira fileira-fase">');
+  const botoes = entre(fonte, '<div class="fileira fileira-fase">', '</div>');
+  const topo = entre(entre(fonte, 'function desenharRecadosDoTopo', '\n}'), 'config.fase ===', '}');
+  const toque = entre(fonte, "case 'fase':", 'break;');
+  const faixas = entre(entre(fonte, 'function mudarFase', '\n}'), '?', ', false');
+  const links = juntar(entre(fonte, '<ul class="links">\' +', '</ul>'));
+
+  const opcoes = [];
+  const umBotao = /data-valor="([^"]+)"[\s\S]*?'>([^<']+)<\/button>/g;
+  let achado;
+  while ((achado = umBotao.exec(botoes))) opcoes.push({ valor: achado[1], rotulo: achado[2] });
+
+  const textos = {
+    titulo: 'Fase',
+    texto: semCaixa(juntar(bloco + "'")),
+    opcoes: opcoes,
+    recado: semCaixa(juntar(entre(topo, 'html +=', ';\n'))),
+    pergunta: juntar(entre(toque, 'texto:', 'botao:')),
+    botao: juntar(entre(toque, 'botao:', '}')),
+    faixas: faixas.split(/\n\s*:/).map(juntar),
+    referencias: (links.match(/<li>.*?<\/li>/g) || []).map(li => li.slice(4, -5))
+      .filter(r => REFERENCIAS.indexOf(r) < 0)
+  };
+  return textosValidos(textos) ? textos : null;
+}
+
+async function buscarTextosDoAparelho() {
+  if (typeof caches === 'undefined') return;
+  const faltam = perfisComTextos()
+    .filter(id => !textosValidos(comoJson(localStorage.getItem(RAIZ_TEXTOS + id))));
+  if (!faltam.length) return;
+
+  let textos = null;
+  for (const nome of await caches.keys()) {
+    if (nome.indexOf('treino-') !== 0) continue;
+    const gaveta = await caches.open(nome);
+    for (const pedido of await gaveta.keys()) {
+      if (textos || !/\/app\.js$/.test(new URL(pedido.url).pathname)) continue;
+      textos = textosDaVersaoAnterior(await (await gaveta.match(pedido)).text());
+    }
+  }
+  if (textos && faltam.every(id => guardarTextos(id, textos))) await caches.delete(CACHE_TEXTOS);
 }
 
 
@@ -223,7 +358,7 @@ function completarComSementes() {
   /* lugares que passaram a existir depois */
   if (!Array.isArray(banco.caminhadas)) { banco.caminhadas = []; mudou = true; }
   if (!banco.config) { banco.config = {}; mudou = true; }
-  ['regraProgressao', 'metaSemanalMin', 'fase', 'telasDeAcompanhamento', 'incrementoPadraoKg']
+  ['regraProgressao', 'metaSemanalMin', 'telasDeAcompanhamento', 'incrementoPadraoKg']
     .forEach(campo => {
       if (banco.config[campo] === undefined && semente.config[campo] !== undefined) {
         banco.config[campo] = semente.config[campo];
@@ -231,6 +366,7 @@ function completarComSementes() {
       }
     });
   if (!banco.config.regraProgressao) { banco.config.regraProgressao = 'classica'; mudou = true; }
+  if (porTextosNoBanco(perfilId, banco)) mudou = true;
 
   /* exercício ou treino que a semente ganhou depois entra no catálogo.
      O que já existe NÃO é reescrito: nome trocado por você fica. */
@@ -369,15 +505,18 @@ function aplicarFichaNova() {
     if (!DADOS_INICIAIS.treinos.find(s => s.id === t.id)) t.arquivado = true;
   });
 
-  /* as orientações do exercício (leg press, extensora) pertencem ao app,
-     e as ilustrações também: seguem as sementes. É o que troca o desenho
+  const naFicha = new Set(DADOS_INICIAIS.treinos.filter(t => !t.arquivado)
+    .flatMap(t => t.itens.map(i => i.exercicioId)));
+
+  /* as ilustrações pertencem ao app e seguem as sementes. É o que troca o desenho
      do tríceps na polia da corda para a barra reta (19/09/2026), já que a
      corda ganhou exercício próprio. Desenho que VOCÊ escolheu pela tela
      "Trocar desenho" nunca é trocado. */
   DADOS_INICIAIS.exercicios.forEach(semente => {
     const meu = banco.exercicios.find(e => e.id === semente.id);
     if (!meu) return;
-    meu.instrucoes = semente.instrucoes;
+    /* orientação já guardada no aparelho fica, enquanto o exercício está na ficha */
+    if (!meu.instrucoes || !naFicha.has(semente.id)) meu.instrucoes = semente.instrucoes;
     if (!meu.ilustracaoEscolhida) meu.ilustracao = semente.ilustracao;
   });
 
@@ -941,7 +1080,7 @@ function sugestaoDeCarga(itemDoTreino) {
    número. Para sair uma carga sugerida, tudo isto junto:
 
      - o exercício tem carga;
-     - as sugestões não estão em pausa;
+     - as sugestões não estão suspensas;
      - as duas execuções mais recentes são comparáveis: mesmo aparelho
        (o id é o aparelho), mesma unidade, mesmas séries e mesma faixa;
      - nas duas, todas as séries de trabalho no topo da faixa ou acima;
@@ -972,7 +1111,7 @@ function fechouOTopoCauteloso(item, itemDoTreino, exercicio) {
 function sugestaoCautelosa(itemDoTreino) {
   const exercicio = acharExercicio(itemDoTreino.exercicioId);
   if (exercicio.semCarga) return null;
-  if (banco.config.fase === 'pausa') return null;
+  if (sugestoesSuspensas()) return null;
 
   const ultimas = execucoesDe(itemDoTreino.exercicioId).slice(0, SESSOES_NO_TOPO);
   if (ultimas.length === 0) return null;
@@ -1266,9 +1405,7 @@ function mudarFase(nova) {
   salvarBanco();
   confirmando = null;
   desenhar();
-  mostrarFaixa(nova === 'pausa'
-    ? 'Sugestões automáticas de aumento suspensas'
-    : 'Sugestões automáticas ligadas', false);
+  mostrarFaixa(textosDaTela().faixas[sugestoesSuspensas() ? 0 : 1], false);
 }
 
 function concluirExercicio(i) {
@@ -1843,6 +1980,7 @@ function montarBackup(ids) {
       ? banco
       : comoJson(localStorage.getItem(chaveBanco(id)));
     if (!bancoValido(guardado)) return;
+    porTextosNoBanco(id, guardado);
 
     const prefixo = prefixoFoto(id);
     const fotos = {};
@@ -1909,6 +2047,8 @@ function conferirBackup(texto) {
   const dados = comoJson(texto);
   if (!dados || typeof dados !== 'object') return null;
 
+  if (dados.app === 'treino' && textosValidos(dados.textos)) return { formato: 'textos', dados: dados };
+
   /* formato com perfis: um banco por pessoa */
   if (dados.dados && typeof dados.dados === 'object') {
     const ids = Object.keys(dados.dados).filter(id => {
@@ -1937,6 +2077,15 @@ function lerArquivoDeBackup(arquivo) {
       return;
     }
     backupParaRestaurar = backup;
+    if (backup.formato === 'textos') {
+      confirmando = {
+        tipo: 'restaurar',
+        texto: 'Guardar neste aparelho os textos deste arquivo? Treinos, cargas e ficha não mudam.',
+        botao: 'Guardar'
+      };
+      desenhar();
+      return;
+    }
     const quando = backup.dados.salvoEm
       ? 'de ' + dataCurta(backup.dados.salvoEm.slice(0, 10))
       : 'sem data';
@@ -2048,6 +2197,13 @@ function restaurarBackup(destinoId) {
   const backup = backupParaRestaurar;
   backupParaRestaurar = null;
   if (!backup) return;
+
+  if (backup.formato === 'textos') {
+    const deuCerto = perfisComTextos().every(id => guardarTextos(id, backup.dados.textos));
+    desenhar();
+    mostrarFaixa(deuCerto ? 'Textos guardados' : 'Não deu para guardar os textos', false);
+    return;
+  }
 
   const antes = retratoDeAgora();
 
@@ -2378,9 +2534,8 @@ function desenharRecadosDoTopo() {
       '</div></div>';
   }
 
-  if (banco.config.fase === 'pausa') {
-    html += '<div class="atencao">As sugestões automáticas de aumento de carga estão ' +
-      'suspensas. Nada foi apagado e o registro continua funcionando.</div>';
+  if (sugestoesSuspensas()) {
+    html += '<div class="atencao">' + esc(textosDaTela().recado) + '</div>';
   }
 
   if (temAcompanhamento() && precisaOferecerResumo()) {
@@ -2673,7 +2828,9 @@ function desenharResumo() {
    Fica fora do caminho de registrar série de propósito: quem quer ler,
    abre; quem está treinando, não tropeça nisso. */
 function desenharPlano() {
-  const fase = banco.config.fase;
+  const textos = textosDaTela();
+  const escolhida = sugestoesSuspensas() ? 1 : 0;
+  const referencias = REFERENCIAS.slice(0, 2).concat(textos.referencias, REFERENCIAS.slice(2));
 
   return '<div class="topo-painel">' +
       '<div><h2>Sobre o plano</h2>' +
@@ -2720,26 +2877,17 @@ function desenharPlano() {
         'quando acontece, é geral e não em um ponto escolhido do corpo. O app não promete ' +
         'resultado localizado, não indica dieta e não diagnostica dor.</div>' +
 
-      '<div class="rotulo">Sugestões de aumento</div>' +
-      '<div class="nota-painel">A marcação abaixo é opcional: ela só suspende as ' +
-        'sugestões automáticas de aumento e mostra um lembrete. Nada é apagado e o ' +
-        'registro continua funcionando.</div>' +
+      '<div class="rotulo">' + esc(textos.titulo) + '</div>' +
+      '<div class="nota-painel">' + esc(textos.texto) + '</div>' +
       '<div class="fileira fileira-fase">' +
-        '<button data-acao="fase" data-valor="normal"' +
-          (fase !== 'pausa' ? ' class="escolhido"' : '') + '>Ligadas</button>' +
-        '<button data-acao="fase" data-valor="pausa"' +
-          (fase === 'pausa' ? ' class="escolhido"' : '') + '>Em pausa</button>' +
+        textos.opcoes.map((o, n) => '<button data-acao="fase" data-valor="' + esc(o.valor) + '"' +
+          (n === escolhida ? ' class="escolhido"' : '') + '>' + esc(o.rotulo) + '</button>').join('') +
       '</div>' +
 
       '<div class="rotulo">De onde vêm as recomendações gerais</div>' +
       '<div class="nota-painel">A ficha é uma aplicação prática ao seu caso, não um ' +
         'protocolo testado num estudo. As referências gerais:' +
-        '<ul class="links">' +
-          '<li>ACSM, atualização de treinamento resistido de 2026: ' +
-            'acsm.org/resistance-training-guidelines-update-2026/</li>' +
-          '<li>OMS, atividade física e comportamento sedentário: ' +
-            'who.int/europe/publications/i/item/9789240014886</li>' +
-          '<li>Estudo sobre hipertrofia dos glúteos: pubmed.ncbi.nlm.nih.gov/37877099/</li>' +
+        '<ul class="links">' + referencias.map(r => '<li>' + esc(r) + '</li>').join('') +
         '</ul></div>' +
     '</div>';
 }
@@ -3337,12 +3485,11 @@ document.addEventListener('click', function (evento) {
     case 'menos-meta':         mudarMetaSemanal(-10); break;
 
     case 'fase':
-      if (valor === 'pausa' && banco.config.fase !== 'pausa') {
+      if (valor === textosDaTela().opcoes[1].valor && !sugestoesSuspensas()) {
         confirmando = {
-          tipo: 'fase', valor: 'pausa',
-          texto: 'Suspender as sugestões automáticas de aumento de carga? Nada é apagado, o ' +
-                 'registro continua funcionando e dá para voltar atrás quando quiser.',
-          botao: 'Marcar'
+          tipo: 'fase', valor: valor,
+          texto: textosDaTela().pergunta,
+          botao: textosDaTela().botao
         };
         desenhar();
       } else {
@@ -3512,3 +3659,5 @@ if (salva) {
 }
 
 desenhar();
+
+buscarTextosDoAparelho().catch(function () { /* tenta de novo na próxima abertura */ });

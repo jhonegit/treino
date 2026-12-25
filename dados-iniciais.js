@@ -681,8 +681,6 @@ const DADOS_ELIETE = {
     regraProgressao: 'cautelosa',
     /* meta semanal de caminhada, em minutos. Editável na tela. */
     metaSemanalMin: 50,
-    /* sugestões automáticas de aumento: 'normal' ou 'pausa' */
-    fase: 'normal',
     /* mostra os botões de Caminhadas, Resumo e Sobre o plano */
     telasDeAcompanhamento: true
   }

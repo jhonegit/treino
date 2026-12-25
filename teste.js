@@ -897,6 +897,9 @@ const bancoDa4 = JSON.parse(JSON.stringify(bancoAntigo));
 bancoDa4.versaoDosDados = 4;
 bancoDa4.exercicios = rodar('DADOS_INICIAIS.exercicios').filter(e =>
   novosDe18.concat(['cadeira-abdutora', 'panturrilha-leg-press']).indexOf(e.id) === -1);
+bancoDa4.exercicios = JSON.parse(JSON.stringify(bancoDa4.exercicios));
+bancoDa4.exercicios.find(e => e.id === 'leg-press').instrucoes = 'Confira regulagem e travas, teste';
+bancoDa4.exercicios.find(e => e.id === 'extensora').instrucoes = 'orientação de teste 2';
 bancoDa4.treinos = rodar("DADOS_INICIAIS.treinos.filter(t => t.arquivado)")
   .map(t => { const c = JSON.parse(JSON.stringify(t)); delete c.arquivado; c.ordem = c.ordem - 90; return c; });
 
@@ -918,6 +921,9 @@ confere('os treinos A, B e C saíram da fila', rodar("['treino-a','treino-b','tr
 confere('mas continuam com a lista que ele treinou', nomes('treino-b'),
   ['extensora', 'supino-inclinado', 'remada', 'flexora-sentada', 'desenvolvimento', 'triceps-polia', 'abdominal-curto']);
 confere('as sessões antigas ficaram idênticas', rodar('banco.sessoes'), sessoesAntigas);
+confere('a orientação que já estava no aparelho ficou',
+  rodar("['leg-press', 'extensora'].map(id => acharExercicio(id).instrucoes)"),
+  ['Confira regulagem e travas, teste', 'orientação de teste 2']);
 confere('o treino de hoje é o A1', rodar('sessao.treinoId'), 'treino-a1');
 confere('os exercícios novos entraram no catálogo',
   rodar("['peck-deck-reverso','face-pull','rosca-inclinada'].every(id => !!acharExercicio(id))"), true);
@@ -1112,7 +1118,7 @@ confere('a explicação do RIR está junto do campo',
    Todos os dados usados aqui são inventados.
    ============================================================= */
 
-function novoApp(gaveta) {
+function novoApp(gaveta, extras) {
   const elementos2 = {};
   const ctx2 = {
     console,
@@ -1138,6 +1144,7 @@ function novoApp(gaveta) {
     Blob: function () {},
     URL: { createObjectURL: () => 'x', revokeObjectURL() {} }
   };
+  Object.assign(ctx2, extras || {});
   ctx2.globalThis = ctx2;
   vm.createContext(ctx2);
   vm.runInContext(fs.readFileSync(path + 'dados-iniciais.js', 'utf8'), ctx2);
@@ -1648,5 +1655,198 @@ app.rodar("abrirEscolhaDeDesenho('rosca-inclinada'); escolherDesenho('imagens/co
 confere('uma atualização da ficha não passa por cima do desenho escolhido',
   app.rodar("acharExercicio('rosca-inclinada').ilustracao"), 'imagens/colecao/021-rosca-halteres-sentado.webp');
 
-console.log('\n' + (falhas === 0 ? 'TUDO PASSOU' : falhas + ' FALHA(S)'));
-process.exit(falhas === 0 ? 0 : 1);
+/* =============================================================
+   TEXTOS DO APARELHO. Todos os textos daqui são inventados.
+   ============================================================= */
+
+const VERSAO_ANTERIOR = `
+function mudarFase(nova) {
+  banco.config.fase = nova;
+  mostrarFaixa(nova === 'azul'
+    ? 'Faixa um'
+    : 'Faixa dois', false);
+}
+function desenharRecadosDoTopo() {
+  let html = '';
+  if (avisoDeDados) { html += '<div class="atencao">outra coisa</div>'; }
+  if (banco.config.fase === 'azul') {
+    html += '<div class="atencao">Recado de ' +
+      'teste.</div>';
+  }
+  return html;
+}
+function desenharPlano() {
+  return '<div>' +
+      '<div class="rotulo">Fase</div>' +
+      '<div class="nota-painel">Texto de ' +
+        'teste, com aspa \\'simples\\'.</div>' +
+      '<div class="fileira fileira-fase">' +
+        '<button data-acao="fase" data-valor="pre-azul"' +
+          (fase !== 'azul' ? ' class="escolhido"' : '') + '>Antes</button>' +
+        '<button data-acao="fase" data-valor="azul"' +
+          (fase === 'azul' ? ' class="escolhido"' : '') + '>Depois</button>' +
+      '</div>' +
+      '<div class="nota-painel">As referências gerais:' +
+        '<ul class="links">' +
+          '<li>ACSM, atualização de treinamento resistido de 2026: ' +
+            'acsm.org/resistance-training-guidelines-update-2026/</li>' +
+          '<li>Referência de teste: ' + 'exemplo.org/teste</li>' +
+        '</ul></div>' +
+    '</div>';
+}
+    case 'fase':
+      if (valor === 'azul' && banco.config.fase !== 'azul') {
+        confirmando = {
+          tipo: 'fase', valor: 'azul',
+          texto: 'Pergunta de ' +
+                 'teste?',
+          botao: 'Marcar'
+        };
+      }
+      break;
+`;
+const TEXTOS_ESPERADOS = {
+  titulo: 'Fase', texto: "Texto de teste, com aspa 'simples'.",
+  opcoes: [{ valor: 'pre-azul', rotulo: 'Antes' }, { valor: 'azul', rotulo: 'Depois' }],
+  recado: 'Recado de teste.', pergunta: 'Pergunta de teste?', botao: 'Marcar',
+  faixas: ['Faixa um', 'Faixa dois'], referencias: ['Referência de teste: exemplo.org/teste']
+};
+
+/* caches de mentira: { nome: { endereço: texto } } */
+function cachesFalsos(dados) {
+  return {
+    dados,
+    async keys() { return Object.keys(dados); },
+    async delete(nome) { const tinha = nome in dados; delete dados[nome]; return tinha; },
+    async open(nome) {
+      const gaveta = dados[nome] || (dados[nome] = {});
+      const inteiro = x => new URL(typeof x === 'string' ? x : x.url, 'https://exemplo.org/treino/').href;
+      return {
+        async keys() { return Object.keys(gaveta).map(url => ({ url })); },
+        async match(x) {
+          const texto = gaveta[inteiro(x)];
+          return texto === undefined ? undefined : { texto, async text() { return texto; } };
+        },
+        async put(x, resposta) { gaveta[inteiro(x)] = resposta.texto; }
+      };
+    }
+  };
+}
+
+const LUGAR = 'https://exemplo.org/treino/';
+const espera = () => new Promise(pronto => setTimeout(pronto, 20));
+const painelPlano = a => a.rodar("abrirPainel('plano'); document.getElementById('painel').innerHTML");
+
+/* roda o activate de verdade do sw.js em cima das cópias de mentira */
+async function ativarSw(copias) {
+  const ouvintes = {};
+  let fim;
+  const mundo = {
+    caches: copias, Promise, console, importScripts() {}, COLECAO_DE_DESENHOS: [],
+    self: { addEventListener(n, f) { ouvintes[n] = f; }, skipWaiting() {}, clients: { claim() {} } }
+  };
+  vm.createContext(mundo);
+  vm.runInContext(fs.readFileSync(path + 'sw.js', 'utf8'), mundo);
+  ouvintes.activate({ waitUntil(p) { fim = p; } });
+  await fim;
+}
+
+async function testesDosTextos() {
+  const meuApp = fs.readFileSync(path + 'app.js', 'utf8');
+
+  console.log('\n--- textos do aparelho: celular já na versão atual dos dados ---');
+  const modelo = novoApp({}, { URL });
+  modelo.rodar("trocarPerfil('eliete');");
+  const gaveta = Object.assign({}, modelo.gaveta());
+  const bancoDela = JSON.parse(gaveta['treino.banco.eliete']);
+  bancoDela.config.fase = 'azul';
+  bancoDela.sessoes = [{ id: 'x1', data: '2026-09-01', treinoId: 'treino-a', estado: 'concluida', itens: [
+    { exercicioId: 'puxada-frente', series: [{ cargaKg: 20, reps: 12, rir: 2 }],
+      desconforto: { nivel: 'leve', regioes: ['ombro'] }, observacao: 'nota de teste', concluido: true }] }];
+  bancoDela.caminhadas = [{ id: 'c1', data: '2026-09-02', minutos: 20, observacao: 'praça' }];
+  gaveta['treino.banco.eliete'] = JSON.stringify(bancoDela);
+
+  const copias = cachesFalsos({
+    'treino-v16': { [LUGAR + 'app.js']: VERSAO_ANTERIOR, [LUGAR + 'index.html']: 'x' },
+    'treino-v17': { [LUGAR + 'app.js']: meuApp }
+  });
+  await ativarSw(copias);
+  confere('a versão antiga saiu do celular', 'treino-v16' in copias.dados, false);
+  confere('mas o app.js dela ficou guardado', Object.values(copias.dados['treino-textos'] || {}), [VERSAO_ANTERIOR]);
+
+  const dela = novoApp(gaveta, { caches: copias, URL });
+  await espera();
+  confere('os textos passaram para o aparelho', dela.rodar('banco.config.textos'), TEXTOS_ESPERADOS);
+  confere('e ficaram gravados', JSON.parse(dela.gaveta()['treino.banco.eliete']).config.textos, TEXTOS_ESPERADOS);
+  confere('a cópia da versão antiga foi dispensada', 'treino-textos' in copias.dados, false);
+  confere('treinos, cargas e observações iguais', dela.rodar('banco.sessoes'), bancoDela.sessoes);
+  confere('caminhadas iguais', dela.rodar('banco.caminhadas'), bancoDela.caminhadas);
+  confere('a marcação continua a mesma', dela.rodar('banco.config.fase'), 'azul');
+  confere('e segue suspendendo as sugestões', dela.rodar('sugestoesSuspensas()'), true);
+  const plano = painelPlano(dela);
+  confere('a tela mostra os textos do aparelho',
+    ['Texto de teste', '>Antes</button>', 'class="escolhido">Depois</button>', 'Referência de teste']
+      .every(p => plano.indexOf(p) > -1), true);
+  confere('o recado do topo também',
+    dela.rodar("document.getElementById('conteudo').innerHTML").indexOf('Recado de teste.') > -1, true);
+  dela.rodar("mudarFase('pre-azul');");
+  confere('desmarcar religa as sugestões', dela.rodar('sugestoesSuspensas()'), false);
+
+  console.log('\n--- textos do aparelho: com o outro perfil aberto ---');
+  const gavetaDele = Object.assign({}, gaveta);
+  gavetaDele['treino.perfis'] = gavetaDele['treino.perfis'].replace('"perfilAtual":"eliete"', '"perfilAtual":"jhone"');
+  const dele = novoApp(gavetaDele, { URL, caches: cachesFalsos({ 'treino-v15': { [LUGAR + 'app.js']: VERSAO_ANTERIOR } }) });
+  await espera();
+  confere('quem está aberto é ele', dele.rodar('perfilId'), 'jhone');
+  confere('o banco dele não ganhou texto nenhum', dele.rodar('banco.config.textos'), undefined);
+  confere('o backup de todos leva os textos dela',
+    dele.rodar("montarBackup(['jhone', 'eliete']).dados.eliete.banco.config.textos"), TEXTOS_ESPERADOS);
+  dele.rodar("trocarPerfil('eliete');");
+  confere('trocando de perfil, os textos aparecem', painelPlano(dele).indexOf('Texto de teste') > -1, true);
+
+  console.log('\n--- textos do aparelho: backup salvar e restaurar ---');
+  dela.rodar("mudarFase('azul');");
+  const pacote = dela.rodar("JSON.stringify(montarBackup(['eliete']))");
+  const outro = novoApp({}, { URL });
+  outro.ctx.arquivo = pacote;
+  outro.rodar('backupParaRestaurar = conferirBackup(arquivo); restaurarBackup();' +
+    "if (perfilId !== 'eliete') trocarPerfil('eliete');");
+  confere('noutro celular os textos chegam pelo backup', outro.rodar('banco.config.textos'), TEXTOS_ESPERADOS);
+  confere('os treinos também', outro.rodar('banco.sessoes'), bancoDela.sessoes);
+  confere('e a marcação', outro.rodar('sugestoesSuspensas()'), true);
+  confere('e ficam guardados no aparelho novo', JSON.parse(outro.gaveta()['treino.textos.eliete']), TEXTOS_ESPERADOS);
+
+  const semTextos = JSON.parse(pacote);
+  delete semTextos.dados.eliete.banco.config.textos;
+  dela.ctx.arquivo = JSON.stringify(semTextos);
+  dela.rodar('backupParaRestaurar = conferirBackup(arquivo); restaurarBackup();');
+  confere('backup antigo, sem os textos, não apaga os do aparelho',
+    dela.rodar('banco.config.textos'), TEXTOS_ESPERADOS);
+
+  console.log('\n--- textos do aparelho: instalação nova ---');
+  const novo = novoApp({}, { URL, caches: cachesFalsos({ 'treino-v17': { [LUGAR + 'app.js']: meuApp } }) });
+  await espera();
+  novo.rodar("trocarPerfil('eliete');");
+  confere('nenhum texto inventado foi gravado', novo.rodar('banco.config.textos'), undefined);
+  confere('o próprio app não serve de versão anterior', novo.rodar('textosDaVersaoAnterior')(meuApp), null);
+  confere('a tela mostra a versão neutra', painelPlano(novo).indexOf('Sugestões de aumento') > -1, true);
+  novo.rodar("mudarFase('pausa');");
+  confere('a pausa funciona', novo.rodar('sugestoesSuspensas()'), true);
+  novo.rodar("mudarFase('normal');");
+  confere('e religar também', novo.rodar('sugestoesSuspensas()'), false);
+  novo.ctx.arquivo = JSON.stringify({ app: 'treino', textos: TEXTOS_ESPERADOS });
+  novo.rodar('backupParaRestaurar = conferirBackup(arquivo); restaurarBackup();');
+  confere('arquivo só com textos também serve', novo.rodar('banco.config.textos'), TEXTOS_ESPERADOS);
+
+  console.log('\n--- textos do aparelho: versão antiga que não deu para ler ---');
+  const estranhas = cachesFalsos({ 'treino-textos': { [LUGAR + 'treino-v9/app.js']: 'function nada() {}' } });
+  const ilegivel = novoApp(gaveta, { URL, caches: estranhas });
+  await espera();
+  confere('a cópia não é jogada fora', 'treino-textos' in estranhas.dados, true);
+  confere('a marcação continua valendo', ilegivel.rodar('sugestoesSuspensas()'), true);
+}
+
+testesDosTextos().catch(erro => { falhas++; console.log(erro); }).then(() => {
+  console.log('\n' + (falhas === 0 ? 'TUDO PASSOU' : falhas + ' FALHA(S)'));
+  process.exit(falhas === 0 ? 0 : 1);
+});
